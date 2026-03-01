@@ -1,0 +1,5 @@
+{
+  "name": "Substack Contextual Linker",
+  "description": "Programmatically insert natural, context-aware links to your other Substack articles using AI.",
+  "requestFramePermissions": []
+}
