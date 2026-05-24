@@ -1,0 +1,75 @@
+{
+  "fill" : {
+    "automatic-gradient" : "extended-srgb:0.00000,0.53333,1.00000,1.00000"
+  },
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "image-name" : "Screenshot 2026-03-10 at 9.57.29 AM.png",
+          "name" : "Screenshot 2026-03-10 at 9.57.29 AM",
+          "position" : {
+            "scale" : 1,
+            "translation-in-points" : [
+              0,
+              -207.171875
+            ]
+          }
+        },
+        {
+          "image-name" : "Screenshot 2026-03-10 at 9.57.29 AM.png",
+          "name" : "Screenshot 2026-03-10 at 9.57.29 AM",
+          "position" : {
+            "scale" : 1,
+            "translation-in-points" : [
+              0,
+              -105.3203125
+            ]
+          }
+        },
+        {
+          "image-name" : "Screenshot 2026-03-10 at 9.57.29 AM.png",
+          "name" : "Screenshot 2026-03-10 at 9.57.29 AM"
+        },
+        {
+          "image-name" : "Screenshot 2026-03-10 at 9.57.27 AM.png",
+          "name" : "Screenshot 2026-03-10 at 9.57.27 AM",
+          "position" : {
+            "scale" : 1.52,
+            "translation-in-points" : [
+              -23.560000000000002,
+              20.519999999999982
+            ]
+          }
+        },
+        {
+          "blend-mode" : "normal",
+          "fill" : "automatic",
+          "image-name" : "blu.jpg",
+          "name" : "blu",
+          "position" : {
+            "scale" : 1,
+            "translation-in-points" : [
+              0,
+              0
+            ]
+          }
+        }
+      ],
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.5
+      },
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.5
+      }
+    }
+  ],
+  "supported-platforms" : {
+    "circles" : [
+      "watchOS"
+    ],
+    "squares" : "shared"
+  }
+}

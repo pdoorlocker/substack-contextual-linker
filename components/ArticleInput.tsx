@@ -23,8 +23,9 @@ turndownService.addRule('stripWidgets', {
   filter: (node) => {
     const el = node as HTMLElement;
     const className = el.getAttribute('class') || '';
-    const hasDataAttrs = el.hasAttribute('data-attrs');
-    const hasComponentName = el.hasAttribute('data-component-name');
+    const tag = el.tagName?.toLowerCase();
+    const hasDataAttrs = el.hasAttribute('data-attrs') && tag !== 'a';
+    const hasComponentName = el.hasAttribute('data-component-name') && tag !== 'a';
 
     return (
       className.includes('subscribe') ||

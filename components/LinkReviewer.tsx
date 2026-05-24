@@ -103,6 +103,19 @@ export default function LinkReviewer({ suggestions, onAccept, onReject, onAccept
           )}
         </AnimatePresence>
       </div>
+
+      {suggestions.length > 0 && (
+        <div className="flex justify-end pt-1">
+          <button
+            onClick={onAcceptAll}
+            disabled={isLoading}
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-50 text-indigo-600 rounded-lg text-xs font-bold hover:bg-indigo-100 transition-all active:scale-95"
+          >
+            <Check size={14} />
+            Accept All Suggestions
+          </button>
+        </div>
+      )}
     </div>
   );
 }

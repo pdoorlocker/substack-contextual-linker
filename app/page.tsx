@@ -1,8 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { GoogleGenAI, Type } from '@google/genai';
-import { Sparkles, Loader2, AlertCircle, Info, BookOpen, ArrowRight, Link as LinkIcon, ExternalLink } from 'lucide-react';
+import { Sparkles, Loader2, AlertCircle, Info, ArrowRight, ChevronLeft, ChevronRight, CheckCircle2, AlertTriangle, Link as LinkIcon, ExternalLink, RefreshCw } from 'lucide-react';
 import { marked } from 'marked';
 import ArticleInput from '@/components/ArticleInput';
 import ReferenceList, { ReferenceArticle } from '@/components/ReferenceList';
@@ -10,45 +9,34 @@ import ResultView from '@/components/ResultView';
 import DomainInput from '@/components/DomainInput';
 import LinkReviewer, { LinkSuggestion } from '@/components/LinkReviewer';
 
-const SYSTEM_INSTRUCTION = `You are a world-class Substack SEO and editorial expert. Your goal is to analyze a provided article and suggest internal links to other articles from the same Substack.
+const ANALYSIS_CACHE_PREFIX = 'substack_analysis_';
 
-The article text contains existing links in Markdown format: [text](url). It may also contain raw HTML fragments.
+function saveAnalysisCache(url: string, data: {
+  articleContent: string;
+  suggestions: LinkSuggestion[];
+  existingLinks: { text: string; url: string }[];
+  seoAnalysis: string | null;
+}) {
+  try {
+    localStorage.setItem(ANALYSIS_CACHE_PREFIX + url, JSON.stringify(data));
+  } catch (e) {
+    console.error('Failed to save analysis cache', e);
+  }
+}
 
-TASKS:
-1. SEO ANALYSIS: Briefly analyze the current internal linking strategy. Are the links relevant? Is the anchor text descriptive?
-2. EXISTING LINKS: Identify and list all existing internal links.
-3. SUGGESTIONS: Identify new phrases in the text that would make perfect anchor text for the reference articles provided.
-
-RULES:
-1. CONTEXTUAL RELEVANCE: Only suggest a link if it truly adds value or context to the reader.
-2. NATURAL ANCHORS: Use existing phrases from the text.
-3. SEO BEST PRACTICES: Ensure anchor text is descriptive.
-4. LIMIT: Suggest 2-5 high-quality new links.
-5. NO DUPLICATES: Do not suggest a link to an article that is already linked in the text.
-6. NO HALLUCINATIONS: Only use the provided reference articles for suggestions.
-7. NO SELF-LINKS: Do not suggest a link to the current article (URL: {currentUrl}). This is a critical rule.
-8. LINK DENSITY: Consider the existing link density. If the article already has many internal links (more than 1 per 100 words), be extremely selective. If it has very few, you can be more generous.
-9. PRESERVE HTML: Do not suggest links inside raw HTML tags. Only suggest links for plain text content.
-
-OUTPUT FORMAT:
-You must return a JSON object with:
-- "seoAnalysis": a string summarizing the current linking strategy
-- "existingLinks": an array of objects with { "text": string, "url": string }
-- "suggestions": an array of objects with:
-  - "id": a unique string
-  - "originalText": the EXACT phrase from the article to be turned into a link
-  - "suggestedUrl": the URL of the reference article
-  - "suggestedTitle": the title of the reference article
-  - "reason": a brief explanation of why this link is relevant here
-
-REFERENCE ARTICLES:
-{references}
-
-CURRENT ARTICLE URL: 
-{currentUrl}
-
-ARTICLE TO PROCESS:
-{article}`;
+function loadAnalysisCache(url: string) {
+  try {
+    const cached = localStorage.getItem(ANALYSIS_CACHE_PREFIX + url);
+    return cached ? JSON.parse(cached) as {
+      articleContent: string;
+      suggestions: LinkSuggestion[];
+      existingLinks: { text: string; url: string }[];
+      seoAnalysis: string | null;
+    } : null;
+  } catch (e) {
+    return null;
+  }
+}
 
 export default function SubstackLinkerPage() {
   const [step, setStep] = useState<'import' | 'select' | 'review'>('import');
@@ -63,6 +51,7 @@ export default function SubstackLinkerPage() {
   const [fetchedArticles, setFetchedArticles] = useState<any[]>([]);
   const [selectedArticle, setSelectedArticle] = useState<any | null>(null);
   const [domainInfo, setDomainInfo] = useState<{ title?: string; description?: string; subdomain?: string } | null>(null);
+  const [cachedAnalysisLoaded, setCachedAnalysisLoaded] = useState(false);
 
   // Load references from local storage on mount
   useEffect(() => {
@@ -82,12 +71,20 @@ export default function SubstackLinkerPage() {
   }, [references]);
 
   const addReference = (ref: Omit<ReferenceArticle, 'id'>) => {
-    setReferences((prev) => [...prev, { ...ref, id: crypto.randomUUID() }]);
+    setReferences((prev) => {
+      if (prev.some(r => r.url === ref.url)) return prev;
+      return [...prev, { ...ref, id: crypto.randomUUID() }];
+    });
   };
 
   const addMultipleReferences = (refs: Omit<ReferenceArticle, 'id'>[]) => {
-    const newRefs = refs.map((r) => ({ ...r, id: crypto.randomUUID() }));
-    setReferences((prev) => [...prev, ...newRefs]);
+    setReferences((prev) => {
+      const existingUrls = new Set(prev.map(r => r.url));
+      const newRefs = refs
+        .filter(r => !existingUrls.has(r.url))
+        .map((r) => ({ ...r, id: crypto.randomUUID() }));
+      return [...prev, ...newRefs];
+    });
   };
 
   const removeReference = (id: string) => {
@@ -109,67 +106,33 @@ export default function SubstackLinkerPage() {
     setSuggestions([]);
 
     try {
-      const ai = new GoogleGenAI({ apiKey: process.env.NEXT_PUBLIC_GEMINI_API_KEY! });
-      const model = 'gemini-3-flash-preview';
-
-      const refString = references
-        .map((r) => `- Title: "${r.title}", URL: ${r.url}`)
-        .join('\n');
-
-      const currentUrl = selectedArticle?.url || 'Unknown';
-
-      const prompt = SYSTEM_INSTRUCTION
-        .replace('{references}', refString)
-        .replace('{currentUrl}', currentUrl)
-        .replace('{article}', article);
-
-      const response = await ai.models.generateContent({
-        model,
-        contents: [{ parts: [{ text: prompt }] }],
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              seoAnalysis: { type: Type.STRING },
-              existingLinks: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    text: { type: Type.STRING },
-                    url: { type: Type.STRING },
-                  },
-                },
-              },
-              suggestions: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    id: { type: Type.STRING },
-                    originalText: { type: Type.STRING },
-                    suggestedUrl: { type: Type.STRING },
-                    suggestedTitle: { type: Type.STRING },
-                    reason: { type: Type.STRING },
-                  },
-                  required: ['id', 'originalText', 'suggestedUrl', 'suggestedTitle', 'reason'],
-                },
-              },
-            },
-            required: ['seoAnalysis', 'existingLinks', 'suggestions'],
-          },
-        },
+      const response = await fetch('/api/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          article,
+          references: references.map(r => ({ title: r.title, url: r.url })),
+          currentUrl: selectedArticle?.url || 'Unknown',
+        }),
       });
 
-      const text = response.text;
-      if (text) {
-        const parsed = JSON.parse(text);
-        setSuggestions(parsed.suggestions);
-        setExistingLinks(parsed.existingLinks);
-        setSeoAnalysis(parsed.seoAnalysis);
-      } else {
-        throw new Error('No response from AI');
+      if (!response.ok) {
+        const errorData = await response.json();
+        throw new Error(errorData.error || 'Analysis failed');
+      }
+
+      const parsed = await response.json();
+      setSuggestions(parsed.suggestions);
+      setExistingLinks(parsed.existingLinks);
+      setSeoAnalysis(parsed.seoAnalysis);
+      setCachedAnalysisLoaded(false);
+      if (selectedArticle?.url) {
+        saveAnalysisCache(selectedArticle.url, {
+          articleContent: article,
+          suggestions: parsed.suggestions,
+          existingLinks: parsed.existingLinks,
+          seoAnalysis: parsed.seoAnalysis,
+        });
       }
     } catch (err: any) {
       console.error(err);
@@ -180,17 +143,19 @@ export default function SubstackLinkerPage() {
   };
 
   const handleAcceptSuggestion = (suggestion: LinkSuggestion) => {
-    // Programmatically insert the link into the article text
-    // We use a simple replacement, but in a real app we might want more robust matching
     const markdownLink = `[${suggestion.originalText}](${suggestion.suggestedUrl})`;
-
-    // Replace the first occurrence of the original text
-    // Note: This is a simple implementation. For production, we'd want to track indices.
     const newArticle = article.replace(suggestion.originalText, markdownLink);
+    const newSuggestions = suggestions.filter(s => s.id !== suggestion.id);
     setArticle(newArticle);
-
-    // Remove from suggestions
-    setSuggestions(suggestions.filter(s => s.id !== suggestion.id));
+    setSuggestions(newSuggestions);
+    if (selectedArticle?.url) {
+      saveAnalysisCache(selectedArticle.url, {
+        articleContent: newArticle,
+        suggestions: newSuggestions,
+        existingLinks,
+        seoAnalysis,
+      });
+    }
   };
 
   const handleAcceptAll = () => {
@@ -201,10 +166,38 @@ export default function SubstackLinkerPage() {
     });
     setArticle(newArticle);
     setSuggestions([]);
+    if (selectedArticle?.url) {
+      saveAnalysisCache(selectedArticle.url, {
+        articleContent: newArticle,
+        suggestions: [],
+        existingLinks,
+        seoAnalysis,
+      });
+    }
   };
 
   const handleRejectSuggestion = (id: string) => {
-    setSuggestions(suggestions.filter(s => s.id !== id));
+    const newSuggestions = suggestions.filter(s => s.id !== id);
+    setSuggestions(newSuggestions);
+    if (selectedArticle?.url) {
+      saveAnalysisCache(selectedArticle.url, {
+        articleContent: article,
+        suggestions: newSuggestions,
+        existingLinks,
+        seoAnalysis,
+      });
+    }
+  };
+
+  const handleRefreshArticle = async () => {
+    if (!selectedArticle) return;
+    // Clear cached analysis so selectFetchedArticle fetches fresh content
+    localStorage.removeItem(ANALYSIS_CACHE_PREFIX + selectedArticle.url);
+    setSuggestions([]);
+    setExistingLinks([]);
+    setSeoAnalysis(null);
+    setCachedAnalysisLoaded(false);
+    await selectFetchedArticle(selectedArticle);
   };
 
   const handleCopy = async () => {
@@ -235,6 +228,25 @@ export default function SubstackLinkerPage() {
     setExistingLinks([]);
     setSeoAnalysis(null);
     setError(null);
+    setReferences([]);
+    setCachedAnalysisLoaded(false);
+  };
+
+  const currentArticleIndex = fetchedArticles.findIndex(a => a.id === selectedArticle?.id);
+
+  const wordCount = article.trim().split(/\s+/).filter(Boolean).length;
+  const linkDensity = wordCount > 0 ? (existingLinks.length / wordCount) * 100 : 0;
+  const linkStatus: 'good' | 'fair' | 'needs-more' =
+    linkDensity >= 1 ? 'good' : linkDensity >= 0.5 ? 'fair' : 'needs-more';
+
+  const navigateToArticle = (target: any) => {
+    setArticle('');
+    setSuggestions([]);
+    setExistingLinks([]);
+    setSeoAnalysis(null);
+    setError(null);
+    setReferences([]);
+    selectFetchedArticle(target);
   };
 
   const handleArticlesFetched = (data: { articles: any[]; title?: string; description?: string }) => {
@@ -269,7 +281,19 @@ export default function SubstackLinkerPage() {
       }
 
       const data = JSON.parse(text);
-      setArticle(data.content);
+
+      // Restore cached analysis if available
+      const cached = loadAnalysisCache(fetched.url);
+      if (cached) {
+        setArticle(cached.articleContent);
+        setSuggestions(cached.suggestions);
+        setExistingLinks(cached.existingLinks);
+        setSeoAnalysis(cached.seoAnalysis);
+        setCachedAnalysisLoaded(true);
+      } else {
+        setArticle(data.content);
+        setCachedAnalysisLoaded(false);
+      }
 
       // Automatically add other fetched articles as references (excluding the current one)
       const otherArticles = fetchedArticles
@@ -382,8 +406,43 @@ export default function SubstackLinkerPage() {
                     Open in Substack Dashboard
                   </a>
                 )}
+
+                {selectedArticle && (
+                  <button
+                    onClick={handleRefreshArticle}
+                    disabled={isLoading}
+                    title="Re-fetch the latest version of this article from Substack"
+                    className="text-xs font-semibold text-slate-500 bg-slate-50 px-3 py-1.5 rounded-lg hover:bg-slate-100 transition-colors flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    <RefreshCw size={14} />
+                    Re-pull from Substack
+                  </button>
+                )}
               </div>
-              <div className="flex gap-2">
+              <div className="flex items-center gap-3">
+                {fetchedArticles.length > 1 && (
+                  <div className="flex items-center gap-1">
+                    <button
+                      onClick={() => navigateToArticle(fetchedArticles[currentArticleIndex - 1])}
+                      disabled={currentArticleIndex <= 0 || isLoading}
+                      title={currentArticleIndex > 0 ? fetchedArticles[currentArticleIndex - 1].title : undefined}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+                    >
+                      <ChevronLeft size={18} />
+                    </button>
+                    <span className="text-xs text-slate-400 tabular-nums">
+                      {currentArticleIndex + 1} / {fetchedArticles.length}
+                    </span>
+                    <button
+                      onClick={() => navigateToArticle(fetchedArticles[currentArticleIndex + 1])}
+                      disabled={currentArticleIndex >= fetchedArticles.length - 1 || isLoading}
+                      title={currentArticleIndex < fetchedArticles.length - 1 ? fetchedArticles[currentArticleIndex + 1].title : undefined}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 disabled:opacity-30 disabled:cursor-not-allowed transition-colors"
+                    >
+                      <ChevronRight size={18} />
+                    </button>
+                  </div>
+                )}
                 <button
                   onClick={handleReset}
                   className="text-xs font-medium text-slate-400 hover:text-red-500"
@@ -392,6 +451,49 @@ export default function SubstackLinkerPage() {
                 </button>
               </div>
             </div>
+
+            {selectedArticle?.title && (
+              <h1 className="text-2xl font-bold text-slate-900 leading-snug">
+                {selectedArticle.title}
+              </h1>
+            )}
+
+            {seoAnalysis && (
+              <div className="p-4 bg-white border border-slate-200 rounded-2xl space-y-3 animate-in fade-in duration-300">
+                <div className="flex items-start gap-3">
+                  <div className={`shrink-0 flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold ${
+                    linkStatus === 'good'
+                      ? 'bg-emerald-50 text-emerald-700'
+                      : linkStatus === 'fair'
+                      ? 'bg-amber-50 text-amber-700'
+                      : 'bg-orange-50 text-orange-700'
+                  }`}>
+                    {linkStatus === 'good'
+                      ? <CheckCircle2 size={13} />
+                      : <AlertTriangle size={13} />}
+                    <span>
+                      {linkStatus === 'good' ? 'Good linking' : linkStatus === 'fair' ? 'Could improve' : 'Needs more links'}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 pt-1">
+                    <span className="font-semibold text-slate-700">{existingLinks.length} internal {existingLinks.length === 1 ? 'link' : 'links'}</span>
+                    {' · '}
+                    {linkDensity.toFixed(1)} per 100 words
+                  </p>
+                </div>
+                <p className="text-xs text-slate-600 leading-relaxed line-clamp-2">{seoAnalysis}</p>
+                {existingLinks.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 pt-1 border-t border-slate-100">
+                    {existingLinks.map((link, i) => (
+                      <div key={i} className="px-2 py-0.5 bg-slate-50 border border-slate-200 rounded-md text-[10px] text-slate-600 flex items-center gap-1">
+                        <LinkIcon size={9} />
+                        <span>{link.text}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             <ArticleInput
               value={article}
@@ -403,6 +505,13 @@ export default function SubstackLinkerPage() {
               <div className="p-4 bg-red-50 border border-red-100 rounded-xl flex items-start gap-3 text-red-700 text-sm">
                 <AlertCircle size={18} className="shrink-0 mt-0.5" />
                 <p>{error}</p>
+              </div>
+            )}
+
+            {cachedAnalysisLoaded && (
+              <div className="flex items-center gap-2 px-3 py-2 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-700">
+                <Info size={13} className="shrink-0" />
+                <span>Showing cached analysis from your last session. Click <strong>Find Link Opportunities</strong> to run a fresh analysis.</span>
               </div>
             )}
 
@@ -426,39 +535,6 @@ export default function SubstackLinkerPage() {
               </button>
             </div>
 
-            {article && !isLoading && (
-              <ResultView
-                content={article}
-                onReset={handleReset}
-              />
-            )}
-
-            {seoAnalysis && (
-              <div className="p-6 bg-emerald-50 border border-emerald-100 rounded-2xl animate-in fade-in slide-in-from-top-4 duration-500">
-                <div className="flex items-center gap-2 text-emerald-700 font-bold text-sm uppercase tracking-wider mb-3">
-                  <Sparkles size={16} />
-                  <span>SEO Backlink Analysis</span>
-                </div>
-                <p className="text-sm text-emerald-800 leading-relaxed mb-4">
-                  {seoAnalysis}
-                </p>
-
-                {existingLinks.length > 0 && (
-                  <div className="space-y-2">
-                    <p className="text-xs font-bold text-emerald-600 uppercase tracking-tighter">Existing Internal Links ({existingLinks.length})</p>
-                    <div className="flex flex-wrap gap-2">
-                      {existingLinks.map((link, i) => (
-                        <div key={i} className="px-2 py-1 bg-white border border-emerald-100 rounded-lg text-[10px] text-emerald-700 flex items-center gap-1.5 shadow-sm">
-                          <LinkIcon size={10} />
-                          <span className="font-medium">{link.text}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
             {suggestions.length > 0 && (
               <LinkReviewer
                 suggestions={suggestions}
@@ -466,6 +542,16 @@ export default function SubstackLinkerPage() {
                 onReject={handleRejectSuggestion}
                 onAcceptAll={handleAcceptAll}
                 isLoading={isLoading}
+              />
+            )}
+
+            {article && !isLoading && (
+              <ResultView
+                content={article}
+                onReset={handleReset}
+                dashboardUrl={selectedArticle && domainInfo?.subdomain
+                  ? `https://${domainInfo.subdomain}.substack.com/publish/post/${selectedArticle.id}`
+                  : undefined}
               />
             )}
           </div>
